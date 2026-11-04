@@ -1,8 +1,16 @@
 import { readFile, readdir, access } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+// Node flags such as `--import file:///...` may precede the entry script, so check every local path argument.
+export function localPathArgs(args) {
+  return args.filter(arg => !arg.startsWith('-'))
+    .map(arg => arg.startsWith('file:') ? fileURLToPath(arg) : arg)
+    .filter(arg => isAbsolute(arg));
+}
 
 // Read installed plugin metadata; never hard-code a package generation or native pipe.
 export async function discoverRuntime({ codexHome = process.env.CODEX_HOME || join(homedir(), '.codex') } = {}) {
@@ -20,7 +28,9 @@ export async function discoverRuntime({ codexHome = process.env.CODEX_HOME || jo
     try { config = JSON.parse(await readFile(configPath, 'utf8')); } catch { continue; }
     const spec = config.mcpServers?.cua_repl;
     if (!spec?.command || !spec.args?.length) continue;
-    try { await access(spec.command); await access(spec.args[0]); } catch { continue; }
+    const paths = localPathArgs(spec.args);
+    if (!paths.length) continue;
+    try { await Promise.all([spec.command, ...paths].map(path => access(path))); } catch { continue; }
     const env = { ...getDefaultEnvironment(), ...spec.env };
     for (const name of spec.env_vars || []) if (process.env[name] !== undefined) env[name] = process.env[name];
     const services = JSON.parse(env.NODE_REPL_TRUSTED_SERVICES || '{}');

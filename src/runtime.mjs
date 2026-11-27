@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ACCESS_ENV_NAMES } from './browser-access.mjs';
+import { launchThroughCodex } from './macos/launcher.mjs';
 
 // Current packages launch the server executable directly (e.g. node_repl.exe
 // --require-browser-access). Older ones passed a script path. Verify only
@@ -65,4 +66,14 @@ export async function discoverRuntime({ codexHome = process.env.CODEX_HOME || jo
     return { command: spec.command, args: spec.args, env, version, configPath, runtimeManifest, identity, desktopDocumentation };
   }
   throw new Error('未找到可用的 OpenAI 原版运行时。请打开 Codex，并启用 Computer Use 和 Chrome 插件。');
+}
+
+// Keep discovery reusable for inspecting the plugin's original entrypoint.
+export async function resolveRuntime({ platform = process.platform, env = process.env, cwd = process.cwd() } = {}) {
+  const runtime = await discoverRuntime({ codexHome: env.CODEX_HOME || undefined });
+  if (platform !== 'darwin') return { ...runtime, platform };
+  // Direct launch can pass MCP initialization and signing but cannot discover
+  // the real Chrome extension on macOS.
+  const launch = await launchThroughCodex(runtime.command, runtime.args, { env, cwd });
+  return { ...runtime, ...launch, platform };
 }

@@ -6,10 +6,13 @@
 // pass-through, and a node-script seam used only by tests.
 import { spawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
-import { access, readFile } from 'node:fs/promises';
+import { access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { launchThroughCodex } from './launcher.mjs';
+
+export { resolveLauncherPath } from './launcher.mjs';
 
 const SYNTHETIC_INIT_ID = 'computer-use-bridge/reinitialize';
 const DEFAULT_IDLE_TIMEOUT_MS = 60000;
@@ -37,35 +40,6 @@ export function resolveClientPath(env = process.env) {
     'SkyComputerUseClient.app', 'Contents', 'MacOS', 'SkyComputerUseClient');
 }
 
-async function readPackagedLauncherPath(packageDir) {
-  try {
-    const manifest = JSON.parse(await readFile(path.join(packageDir, 'codex-package.json'), 'utf8'));
-    if (typeof manifest?.entrypoint === 'string' && manifest.entrypoint) return path.resolve(packageDir, manifest.entrypoint);
-  } catch { /* No readable package manifest: an older app layout. */ }
-  return null;
-}
-
-// The Computer Use service authenticates the client's process ancestry, so the
-// client is started by OpenAI's own signed Codex executable.
-export async function resolveLauncherPath(env = process.env) {
-  const override = env.COMPUTER_USE_CODEX_LAUNCHER_PATH?.trim();
-  // Tests point this at a fake Applications folder.
-  const applicationsDir = env.COMPUTER_USE_BRIDGE_APPLICATIONS_DIR?.trim() || '/Applications';
-  const candidates = override ? [override] : [];
-  // Newer ChatGPT releases bundle Codex as a package in Resources/codex-cli
-  // whose manifest names its launcher. Older releases use Resources/codex.
-  for (const appName of ['ChatGPT.app', 'Codex.app']) {
-    const resourcesDir = path.join(applicationsDir, appName, 'Contents', 'Resources');
-    const packaged = await readPackagedLauncherPath(path.join(resourcesDir, 'codex-cli'));
-    if (packaged) candidates.push(packaged);
-    candidates.push(path.join(resourcesDir, 'codex'));
-  }
-  for (const candidate of candidates) {
-    try { await access(candidate, fsConstants.X_OK); return candidate; } catch { /* Try the next location. */ }
-  }
-  throw new Error(`未找到 OpenAI 签名的 Codex 启动程序。已检查：${candidates.join('、')}。请确认 ChatGPT 或 Codex 已安装在 /Applications，或设置 COMPUTER_USE_CODEX_LAUNCHER_PATH。`);
-}
-
 function resolveIdleTimeout(env) {
   const raw = env.COMPUTER_USE_BRIDGE_IDLE_TIMEOUT_MS?.trim();
   if (!raw) return DEFAULT_IDLE_TIMEOUT_MS;
@@ -90,12 +64,7 @@ export async function resolveLaunch(env = process.env, cwd = process.cwd()) {
       ? { clientPath, command: process.execPath, args: [clientPath, 'mcp'] }
       : { clientPath, command: clientPath, args: ['mcp'] };
   }
-  const command = await resolveLauncherPath(env);
-  const sandboxState = JSON.stringify({
-    permissionProfile: { type: 'disabled', fileSystem: { type: 'unrestricted' } },
-    sandboxCwd: pathToFileURL(cwd).href,
-  });
-  return { clientPath, command, args: ['sandbox', '--sandbox-state-json', sandboxState, '--', clientPath, 'mcp'] };
+  return { clientPath, ...await launchThroughCodex(clientPath, ['mcp'], { env, cwd }) };
 }
 
 function pumpJsonLines(stream, onLine, onEnd) {

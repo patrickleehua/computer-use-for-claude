@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { discoverRuntime } from './runtime.mjs';
+import { resolveRuntime } from './runtime.mjs';
 import { startBrowserAccessHost } from './browser-access.mjs';
 import { setup } from './setup.mjs';
 import { installUser, userStatus } from './user-install.mjs';
@@ -23,7 +23,7 @@ try {
     console.log(`${command === 'setup' ? '已配置' : '已移除'}：${result.project}`);
     if (command === 'setup' && result.disabled) console.log('项目配置有 codex_cu 的禁用记录，请在 Claude 的 /mcp 中确认实际状态；若为 Disabled，选择 Enable 后连接。安装不会覆盖你的禁用选择。');
   } else if (command === 'doctor') {
-    const runtime = await discoverRuntime();
+    const runtime = await resolveRuntime();
     const access = await startBrowserAccessHost();
     const client = new Client({ name: 'codex-cu-doctor', version: VERSION });
     try {

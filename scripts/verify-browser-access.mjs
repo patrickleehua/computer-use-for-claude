@@ -8,20 +8,22 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createServer } from 'node:net';
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { discoverRuntime } from '../src/runtime.mjs';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { resolveRuntime } from '../src/runtime.mjs';
 import {
-  ACCESS_DOMAIN, ACCESS_EXECUTOR_ID, ACCESS_METHOD, decodeFrames, encodeFrame, startBrowserAccessHost,
+  ACCESS_DOMAIN, ACCESS_EXECUTOR_ID, ACCESS_METHOD, decodeFrames, defaultAccessPipePath, encodeFrame, startBrowserAccessHost,
 } from '../src/browser-access.mjs';
+import { VERSION } from '../src/version.mjs';
 
 const wrongKey = process.argv.includes('--wrong-key');
+const runtime = await resolveRuntime();
 const requests = [];
 let access, wrongKeyServer, pipePath, env;
 
 if (wrongKey) {
   const correct = generateKeyPairSync('ed25519');
   const wrong = generateKeyPairSync('ed25519');
-  pipePath = `\\\\.\\pipe\\codex-cu-verify-${randomUUID()}`;
+  pipePath = defaultAccessPipePath();
   wrongKeyServer = createServer(socket => {
     let pending = Buffer.alloc(0);
     socket.on('error', () => {});
@@ -54,21 +56,25 @@ if (wrongKey) {
   env = access.env;
 }
 
-const runtime = await discoverRuntime();
 const transport = new StdioClientTransport({ command: runtime.command, args: runtime.args, env: { ...runtime.env, ...env }, stderr: 'pipe' });
-const client = new Client({ name: 'codex-cu-verify-browser-access', version: '0.1.5' }, { capabilities: { elicitation: { form: {}, url: {} } } });
-let result = { mode: wrongKey ? 'wrong-key' : 'signed', plugin: runtime.version, signedRequests: 0, requestKeys: [], isError: null, containsAuthFailure: null, browserErrors: null };
+const client = new Client({ name: 'codex-cu-verify-browser-access', version: VERSION }, { capabilities: { elicitation: { form: {}, url: {} } } });
+let result = { mode: wrongKey ? 'wrong-key' : 'signed', plugin: runtime.version, signedRequests: 0, requestKeys: [], isError: null, chromeCount: null, containsAuthFailure: null, browserErrors: null };
 try {
   await client.connect(transport, { timeout: 60000 });
-  const response = await client.callTool({ name: 'js', arguments: { code: 'await cua.getState()' } }, undefined, { timeout: 120000 });
+  const code = 'var check = await cua.getState({ emit: false }); nodeRepl.write("CODEX_CU_BROWSER_CHECK " + JSON.stringify({ chromeCount: check.browsers.filter(browser => browser.type === "extension" && (browser.family ?? "chrome") === "chrome").length, errors: check.errors ?? [] }));';
+  const response = await client.callTool({ name: 'js', arguments: { code } }, undefined, { timeout: 120000 });
   const text = (response.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n');
+  const marker = 'CODEX_CU_BROWSER_CHECK ';
+  const summary = text.split('\n').find(line => line.startsWith(marker));
+  const state = summary ? JSON.parse(summary.slice(marker.length)) : null;
   result = {
     ...result,
     signedRequests: requests.length,
     requestKeys: requests[0] ? Object.keys(requests[0]) : [],
     isError: !!response.isError,
-    containsAuthFailure: /Cannot authenticate the browser access response|Local browser access is unavailable|browser access host is unavailable/i.test(text),
-    browserErrors: /"errors":\[(.*?)\]/s.exec(text)?.[1] ?? null,
+    chromeCount: state?.chromeCount ?? null,
+    containsAuthFailure: /Cannot authenticate the browser access response/i.test(text),
+    browserErrors: state?.errors ?? null,
   };
 } catch (error) {
   result = { ...result, error: error.message };
@@ -82,7 +88,7 @@ try {
 console.log(JSON.stringify(result, null, 2));
 const expected = wrongKey
   ? result.signedRequests >= 1 && result.containsAuthFailure === true
-  : result.signedRequests >= 1 && result.isError === false && result.containsAuthFailure === false;
+  : result.signedRequests >= 1 && result.isError === false && result.chromeCount > 0 && result.containsAuthFailure === false;
 if (!expected) {
   console.error(wrongKey
     ? '预期运行时拒绝错误签名，但没有观察到拒绝。请确认 Chrome 扩展可用后重试。'

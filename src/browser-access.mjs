@@ -23,9 +23,10 @@ const LITTLE_ENDIAN = endianness() === 'LE';
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
+// Darwin's Unix-socket address must fit in 104 bytes, including the terminator.
 export const defaultAccessPipePath = () => platform() === 'win32'
   ? `\\\\.\\pipe\\codex-cu-browser-access-${randomUUID()}`
-  : join(tmpdir(), `codex-cu-browser-access-${randomUUID()}.sock`);
+  : join(tmpdir(), `cu-${randomUUID()}.sock`);
 
 // The runtime frames native-pipe messages as a 4-byte native-endian length
 // followed by one UTF-8 JSON document.

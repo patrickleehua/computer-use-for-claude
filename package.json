@@ -1,6 +1,6 @@
 {
   "name": "codex-computer-use-for-claude-windows",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -13,9 +13,10 @@
     "install.ps1",
     "start.ps1",
     "docs/verification.md",
-    "docs/assets/"
+    "docs/assets/",
+    "CHANGELOG.md"
   ],
-  "description": "Claude Code bridge to the locally installed original OpenAI computer and browser runtime on Windows",
+  "description": "Claude Code bridge to the locally installed OpenAI Chrome and desktop runtimes on macOS and Windows",
   "engines": {
     "node": ">=22"
   },

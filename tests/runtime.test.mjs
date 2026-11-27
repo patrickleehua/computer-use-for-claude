@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { discoverRuntime } from '../src/runtime.mjs';
+import { discoverRuntime, resolveRuntime } from '../src/runtime.mjs';
 
 async function pluginHome(t, versions) {
   const home = await mkdtemp(join(tmpdir(), 'codex-cu-runtime-'));
@@ -102,4 +102,31 @@ test('never inherits another host access identity', async t => {
   assert.equal(runtime.env.BROWSER_USE_ACCESS_VERIFYING_IDENTITY, undefined);
   assert.equal(runtime.env.KEEP_ME, 'yes');
   assert.equal(runtime.env.KEEP_FROM_HOST, 'host-value');
+});
+
+test('launches the Mac runtime through the installed Codex CLI without changing the Windows entrypoint', async t => {
+  const originalArgs = ['--require-browser-access'];
+  const home = await pluginHome(t, {
+    '1.0.0': { command: process.execPath, args: originalArgs, env: { KEEP_ME: 'yes' } },
+  });
+  const applications = join(home, 'Test Applications');
+  const bundle = join(applications, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
+  const launcher = join(bundle, 'codex');
+  await mkdir(bundle, { recursive: true });
+  await writeFile(join(bundle, 'codex-package.json'), JSON.stringify({ entrypoint: 'codex' }));
+  await writeFile(launcher, '', { mode: 0o755 });
+
+  const env = { CODEX_HOME: home, COMPUTER_USE_BRIDGE_APPLICATIONS_DIR: applications };
+  const cwd = join(home, '测试 项目');
+  const mac = await resolveRuntime({ platform: 'darwin', env, cwd });
+  assert.equal(mac.command, launcher);
+  assert.deepEqual(mac.args.slice(0, 2), ['sandbox', '--sandbox-state-json']);
+  assert.equal(JSON.parse(mac.args[2]).sandboxCwd, pathToFileURL(cwd).href);
+  assert.deepEqual(mac.args.slice(3), ['--', process.execPath, ...originalArgs]);
+  assert.equal(mac.env.KEEP_ME, 'yes');
+  assert.equal(mac.env.BROWSER_USE_AVAILABLE_BACKENDS, 'chrome');
+
+  const windows = await resolveRuntime({ platform: 'win32', env, cwd });
+  assert.equal(windows.command, process.execPath);
+  assert.deepEqual(windows.args, originalArgs);
 });

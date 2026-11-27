@@ -14,11 +14,11 @@ import { runBridge, Turns } from '../src/bridge.mjs';
 import { consentForm, consentAnswer, automaticAccess } from '../src/approvals.mjs';
 import { setup } from '../src/setup.mjs';
 
-async function fixture(t, { approve = false, response, capability = true, hostError = false, permissionMode = '', browser = false } = {}) {
+async function fixture(t, { approve = false, response, capability = true, hostError = false, permissionMode = '', browser = false, runtimePlatform } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'codex-cu-test-'));
   const log = join(directory, 'lifecycle.jsonl');
   const [a, b] = InMemoryTransport.createLinkedPair();
-  const bridge = await runBridge({ transport: a, logPath: join(directory, 'bridge.jsonl'), accessHost: false, runtime: { command: process.execPath, args: [resolve('tests/fixtures/runtime.mjs')], env: { ...getDefaultEnvironment(), FIXTURE_LOG: log, ...(browser ? {FIXTURE_BROWSER:'1'} : {}) }, desktopDocumentation:[new URL('./fixtures/browser.mjs',import.meta.url)] } });
+  const bridge = await runBridge({ transport: a, logPath: join(directory, 'bridge.jsonl'), accessHost: false, runtime: { platform: runtimePlatform, command: process.execPath, args: [resolve('tests/fixtures/runtime.mjs')], env: { ...getDefaultEnvironment(), FIXTURE_LOG: log, ...(browser ? {FIXTURE_BROWSER:'1'} : {}) }, desktopDocumentation:[new URL('./fixtures/browser.mjs',import.meta.url)] } });
   const client = new Client({ name: 'fixture-client', version: '1' }, { capabilities: capability ? { elicitation: { form: {}, url: {} } } : {} });
   let prompts = 0;
   if (capability) client.setRequestHandler(ElicitRequestSchema, async request => {
@@ -46,6 +46,16 @@ test('preserves original tools, instructions, image blocks, metadata and errors'
   await bind('error'); const error = await call('error', 'error');
   assert.equal(error.isError, true); assert.equal(error.content[0].text, 'original error');
 });
+test('exposes the Chrome tools and directs Mac desktop calls to the separate server', async t => {
+  const { client } = await fixture(t, { runtimePlatform: 'darwin' });
+  const names = (await client.listTools()).tools.map(tool => tool.name);
+  assert.deepEqual(names, ['js', 'js_reset', 'open_browser', 'turn_ended', 'set_turn_context']);
+  assert.match(client.getInstructions(), /codex_cu_mac/);
+  const response = await client.callTool({ name: 'desktop', arguments: {} });
+  assert.equal(response.isError, true);
+  assert.match(response.content[0].text, /Unknown tool: desktop/);
+});
+
 test('starts its own signing host and releases the pipe on close', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'codex-cu-access-default-'));
   const envLog = join(directory, 'env.jsonl');
@@ -57,14 +67,16 @@ test('starts its own signing host and releases the pipe on close', async t => {
   });
   t.after(async () => { await bridge.close(); await bridge.server.close(); await b.close(); await rm(directory, { recursive: true, force: true }); });
   const env = JSON.parse((await readFile(envLog, 'utf8')).trim());
-  assert.match(env.pipe, platform() === 'win32' ? /^\\\\\.\\pipe\\codex-cu-browser-access-/ : /codex-cu-browser-access-[0-9a-f-]+\.sock$/);
+  assert.match(env.pipe, platform() === 'win32' ? /^\\\\\.\\pipe\\codex-cu-browser-access-/ : /cu-[0-9a-f-]+\.sock$/);
   assert.equal(env.executor, 'claude-code-bridge');
   const request = { executorId: env.executor, sessionId: 'session', turnId: 'turn', nonce: 'c'.repeat(64) };
   const reply = await pipeRequest(env.pipe, { jsonrpc: '2.0', id: 1, method: ACCESS_METHOD, params: request });
   const payload = JSON.stringify({ domain: ACCESS_DOMAIN, request, allowed: true });
   assert.equal(reply.result.payload, payload);
   assert.equal(verify(null, Buffer.from(payload), createPublicKey({ key: Buffer.from(env.identity, 'base64'), type: 'spki', format: 'der' }), Buffer.from(reply.result.signature, 'base64')), true);
-  await bridge.close();
+  const closing = bridge.close();
+  assert.equal(bridge.close(), closing);
+  await closing;
   await assert.rejects(pipeRequest(env.pipe, { jsonrpc: '2.0', id: 2, method: ACCESS_METHOD, params: request }), /ENOENT/);
 });
 

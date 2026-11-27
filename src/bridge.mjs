@@ -8,7 +8,7 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { discoverRuntime } from './runtime.mjs';
+import { resolveRuntime } from './runtime.mjs';
 import { startBrowserAccessHost } from './browser-access.mjs';
 import { consentForm, consentAnswer, automaticAccess } from './approvals.mjs';
 import { BrowserPresenter, openBrowserTool } from './presentation.mjs';
@@ -16,7 +16,6 @@ import { WindowsDesktop, desktopTool, DESKTOP_GUIDANCE } from './desktop.mjs';
 import { VERSION } from './version.mjs';
 
 const ORIGINAL = new Set(['js', 'js_reset']);
-const PUBLIC = new Set([...ORIGINAL, 'open_browser', 'desktop']);
 const META = 'x-codex-turn-metadata';
 const TOOL_ID = 'claudecode/toolUseId';
 const TAB_GUIDANCE = 'For user requests to OPEN or SHOW a website (打开网页), use open_browser with its full URL. It uses the original extension, selects the result tab, restores/focuses the window and verifies visibility. Do not replace it with js goto/createBrowserTab plus a screenshot: those can succeed in a minimized background window. Report visible opening only for presented:true; otherwise report the concrete error. open_browser also returns retained:true after marking the page as a deliverable: that page stays open after the turn and bridge exit. Report this confirmed state accurately; do not append a warning that it may close at turn end. Only unmarked temporary agent-created tabs are cleaned at turn end. For background research and general interaction use js. When a live tab is a user-facing output, call await tab.markDeliverable() before replying or asking a follow-up (open_browser already does this). For unfinished work awaiting human input, call await tab.markHandoff() before yielding; re-mark when needed in a later turn. Keep normal Stop/Interrupt cleanup enabled. Screenshots return as MCP image blocks; use host-provided image files or normal host file tools to save them, not filesystem writes inside cua_repl. Continue an already authorized task without asking the user to approve each routine step.';
@@ -63,9 +62,11 @@ const contextTool = {
   }, required: ['session_id', 'turn_id', 'tool_use_id'], additionalProperties: false },
 };
 
-export const diagnosticDirectory = () => join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'codex-cu', 'logs');
+export const diagnosticDirectory = () => process.platform === 'darwin'
+  ? join(homedir(), 'Library', 'Logs', 'codex-cu')
+  : join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'codex-cu', 'logs');
 export async function runBridge({ runtime, transport = new StdioServerTransport(), logPath = process.env.CODEX_CU_LOG || join(diagnosticDirectory(), `bridge-${new Date().toISOString().slice(0, 10)}-${process.pid}.jsonl`), accessHost } = {}) {
-  runtime ??= await discoverRuntime();
+  runtime ??= await resolveRuntime();
   const event = async (name, fields = {}) => {
     const line = JSON.stringify({ time: new Date().toISOString(), event: name, ...fields });
     // Diagnostics must never change an authorization decision or break a tool call.
@@ -79,8 +80,10 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
   if (access) await event('browser_access_host', { executor: access.executorId });
   const turns = new Turns();
   const presenter = new BrowserPresenter();
-  const desktop = new WindowsDesktop(runtime.desktopDocumentation);
-  let server, closed = false, busy = false, approvalNote, activeCall, cleanup = Promise.resolve();
+  const desktop = runtime.platform === 'darwin' ? null : new WindowsDesktop(runtime.desktopDocumentation);
+  const desktopGuidance = desktop ? DESKTOP_GUIDANCE : '';
+  const desktopInstruction = desktop ? 'Use desktop for Windows native apps. ' : 'Use the separate codex_cu_mac server for native Mac apps. ';
+  let server, closed = false, busy = false, approvalNote, activeCall, closePromise, cleanup = Promise.resolve();
   const upstreamTransport = new StdioClientTransport({ command: runtime.command, args: runtime.args, env: { ...runtime.env, ...access?.env }, stderr: 'pipe' });
   upstreamTransport.stderr?.on('data', data => process.stderr.write(data));
   const upstream = new Client({ name: 'claude-codex-cu', version: VERSION }, { capabilities: { elicitation: { form: {}, url: {} } } });
@@ -126,12 +129,14 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
     // Claude may persist the runtime's long first-use documentation to a file.
     // Keep this lifecycle contract in the always-visible descriptor as well.
     const tools = [...all.filter(t => ORIGINAL.has(t.name)).map(tool => tool.name === 'js'
-      ? { ...tool, description: `${tool.description}\n\nWindows Claude bridge: ${TAB_GUIDANCE}\n${DESKTOP_GUIDANCE}` } : tool), openBrowserTool, desktopTool];
+      ? { ...tool, description: `${tool.description}\n\nClaude bridge: ${TAB_GUIDANCE}\n${desktopGuidance}` } : tool), openBrowserTool];
+    if (desktop) tools.push(desktopTool);
+    const publicTools = new Set(tools.map(tool => tool.name));
     const endTool = all.find(t => t.name === 'turn_ended');
     await event('runtime_connected', { plugin: runtime.version, runtime: runtime.runtimeManifest?.runtime_archive_version, bridgePid: process.pid, runtimePid: upstreamTransport.pid });
     server = new Server({ name: 'codex-cu', version: VERSION }, {
       capabilities: { tools: {} },
-      instructions: `${upstream.getInstructions() || ''}\nThis server connects Claude to the original locally installed OpenAI computer and Chrome extension runtime. Use open_browser for visible website opening, js for browser/general interaction, desktop for Windows native apps, and js_reset to reset the shared kernel. For raw js, the first UI call must be one documented entry point, such as await cua.getState(). Inspect returned instructions before continuing. open_browser performs its own documented initialization. set_turn_context and turn_ended are host hooks; never call them yourself. Screenshots and text may be sent to your configured Claude model provider. Respect the original runtime's permissions and user stops.\n${TAB_GUIDANCE}\n${DESKTOP_GUIDANCE}`,
+      instructions: `${upstream.getInstructions() || ''}\nThis server connects Claude to the original locally installed OpenAI computer and Chrome extension runtime. Use open_browser for visible website opening, js for browser automation, and js_reset to reset the shared kernel. ${desktopInstruction}For raw js, the first UI call must be one documented entry point, such as await cua.getState(). Inspect returned instructions before continuing. open_browser performs its own documented initialization. set_turn_context and turn_ended are host hooks; never call them yourself. Screenshots and text may be sent to your configured Claude model provider. Respect the original runtime's permissions and user stops.\n${TAB_GUIDANCE}\n${desktopGuidance}`,
     });
     async function finish(life, hook = 'Stop') {
       if (life.ended) return life.finishing;
@@ -146,21 +151,25 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
       });
       return life.finishing;
     }
-    async function close() {
-      if (closed) return;
+    function close() {
+      if (closePromise) return closePromise;
       closed = true;
-      process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
       if (transport instanceof StdioServerTransport) process.stdin.removeListener('end', stop);
-      await Promise.race([
-        Promise.allSettled([...turns.lives.values()].map(life => finish(life, 'Interrupt'))),
-        new Promise(resolve => { const timer = setTimeout(resolve, 2500); timer.unref(); }),
-      ]);
-      // Reset the original private kernel before the stdio process exits. On
-      // Windows a forced parent exit otherwise need not terminate grandchildren.
-      await upstream.callTool({ name: 'js_reset', arguments: {} }, undefined, { timeout: 750 }).catch(() => {});
-      await upstream.close();
-      await access?.close();
-      await event('bridge_closed');
+      closePromise = (async () => {
+        await Promise.race([
+          Promise.allSettled([...turns.lives.values()].map(life => finish(life, 'Interrupt'))),
+          new Promise(resolve => { const timer = setTimeout(resolve, 2500); timer.unref(); }),
+        ]);
+        // Reset the original kernel before closing its transport. Keep the
+        // signal handlers active while shutdown is in progress.
+        await upstream.callTool({ name: 'js_reset', arguments: {} }, undefined, { timeout: 750 }).catch(() => {});
+        await Promise.all([upstream.close(), access?.close()]);
+        await event('bridge_closed');
+      })().finally(() => {
+        process.removeListener('SIGINT', stop);
+        process.removeListener('SIGTERM', stop);
+      });
+      return closePromise;
     }
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...tools, endTool, contextTool] }));
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
@@ -177,7 +186,7 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
         await Promise.all(matches.map(life => finish(life, args.hook_event_name === 'Stop' ? 'Stop' : 'Interrupt')));
         return ok('Turn released.');
       }
-      if (!PUBLIC.has(name)) return errorResult(`Unknown tool: ${name}`);
+      if (!publicTools.has(name)) return errorResult(`Unknown tool: ${name}`);
       let binding;
       try { binding = turns.take(id); } catch (error) { return errorResult(error.message); }
       const { life, permissionMode } = binding;

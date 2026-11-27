@@ -37,6 +37,8 @@
 
 **0.2.0 新增 macOS 正式 Chrome 接入。** 浏览器入口现在通过桌面应用内置的签名启动器发现原版扩展。已完成本地表单、截图、取消恢复和标签页保留的真机验证。[版本记录](CHANGELOG.md) · [验证详情](docs/verification.md#020--macos-真机)
 
+Windows x64 已复测用户级安装、跨目录连接，以及 Chrome 前台打开、表单保存、截图和取消恢复。[Windows 验证记录](docs/verification.md#020--windows-x64-真机)
+
 ## 安装前准备
 
 - 安装 Node.js 22 或更高版本，并确认 `node`、`npm`、`claude` 可用。使用已登录的 Claude Code。

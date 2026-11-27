@@ -8,8 +8,16 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
   $packOutput = & npm pack --json --pack-destination $packageDirectory
   if ($LASTEXITCODE -ne 0) { throw '打包失败，未修改用户接入。' }
-  $packed = @($packOutput | ConvertFrom-Json)[0]
-  $archive = Join-Path $packageDirectory $packed.filename
+  # npm versions report pack metadata either as an array or keyed by package name.
+  $packMetadata = @($packOutput | Out-String | ConvertFrom-Json)[0]
+  $packed = if ($packMetadata.filename) { $packMetadata } else { $packMetadata.'codex-computer-use-for-claude-windows' }
+  $filename = $packed.filename
+  if (-not $filename -or $filename -ne [System.IO.Path]::GetFileName($filename)) {
+    throw '无法从 npm 打包结果读取有效的软件包文件名。'
+  }
+  $candidate = Join-Path $packageDirectory $filename
+  if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { throw 'npm 未生成软件包文件。' }
+  $archive = $candidate
   & npm install --global $archive --no-fund --no-audit
   if ($LASTEXITCODE -ne 0) { throw '全局软件包安装失败，未注册 Claude 用户接入。' }
   $prefix = (& npm prefix --global).Trim()

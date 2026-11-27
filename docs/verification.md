@@ -15,7 +15,21 @@
 
 正式接入前，签名启动方案已在真实 Claude Code 交互终端完成单次授权、网页前台打开和 Stop hook。原生桌面回归使用真实 TextEdit 验证了截图、授权允许和取消、空闲释放与重连，以及把中文和 emoji 保存到测试文件并逐字节核对。原版 `type_text` 在此次测试中丢失了中文和 emoji，TextEdit 可通过 `set_value` 完整保存。桌面控制浮层的 Esc 停止仍待实按验证。
 
-0.2.0 尚未在 Windows 真机重跑。Windows 的历史真机记录见下节。Linux、Windows ARM64、Intel Mac 与 Claude Desktop 未纳入本轮。
+Linux、Windows ARM64、Intel Mac 与 Claude Desktop 未纳入本轮。
+
+## 0.2.0 · Windows x64 真机
+
+2026-11-27，基于 `b63afb7`，在 Windows 11 专业版 26H2（26300.9974）、Claude Code 2.1.332、Chrome 158.0.8127.88、Node.js 26.13.1、npm 12.2.3 和原版插件 26.1120.50957 上复测。
+
+| 场景 | 执行与独立判据 |
+| --- | --- |
+| 安装与跨目录连接 | 原安装器未识别 npm 12 按包名返回的打包结果。修复后，`install.ps1` 在独立 npm 前缀和 Claude 配置中安装 0.2.0、注册 MCP 和 hooks。Claude CLI 从带中文和空格的另一个项目目录检查，`codex_cu` 显示 Connected。 |
+| 运行时与签名 | `npm run doctor` 握手通过。正确签名复跑后识别到一个真实 Chrome 实例，错误签名收到 `Cannot authenticate the browser access response`。首次正确签名探测未发现 Chrome。 |
+| 正式 Chrome 入口 | 通过已安装的 MCP 桥接打开本机测试页。原版扩展确认标签选中、窗口聚焦且未最小化。两轮在同一标签和窗口各保存一次中文及 emoji，服务端核对内容完全一致，第二轮返回一张截图。 |
+| 取消、恢复与退出 | 取消延迟保存后，服务端未收到新增请求。复跑时下一轮在原标签完成保存。桥接退出后，新连接按同一标签 ID 复查，页面和第二轮保存提示仍在。 |
+| 自动回归 | `npm test` 48 项全部通过，包括 Windows 命名管道测试。 |
+
+首次网页回归在取消后读取原标签时遇到 `Debugger unattached`，另一次前台打开遇到 `Detached while handling command`。后续完整复跑通过，桥接代码未针对这两次断连修改。Chrome 操作由脚本 MCP 宿主驱动，Claude CLI 用于跨目录连接检查。Windows 原生桌面工具验证到能加载原版操作文档，本轮未重跑记事本编辑或真人授权界面。
 
 ## 0.1.5 · Windows 真机
 

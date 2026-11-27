@@ -1,16 +1,18 @@
 import { readFile, readdir, access } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, dirname, isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ACCESS_ENV_NAMES } from './browser-access.mjs';
 
-// Node flags such as `--import file:///...` may precede the entry script, so check every local path argument.
-export function localPathArgs(args) {
-  return args.filter(arg => !arg.startsWith('-'))
-    .map(arg => arg.startsWith('file:') ? fileURLToPath(arg) : arg)
-    .filter(arg => isAbsolute(arg));
-}
+// Current packages launch the server executable directly (e.g. node_repl.exe
+// --require-browser-access). Older ones passed a script path. Verify only
+// absolute/file: arguments, which are unambiguous filesystem paths; relative
+// values may be resolved by the runtime itself and must not disqualify a
+// version.
+const pathArgument = arg => arg.startsWith('file:') || /^[A-Za-z]:[\\/]/.test(arg)
+  || arg.startsWith('\\\\') || arg.startsWith('/');
 
 // Read installed plugin metadata; never hard-code a package generation or native pipe.
 export async function discoverRuntime({ codexHome = process.env.CODEX_HOME || join(homedir(), '.codex') } = {}) {
@@ -27,12 +29,26 @@ export async function discoverRuntime({ codexHome = process.env.CODEX_HOME || jo
     let config;
     try { config = JSON.parse(await readFile(configPath, 'utf8')); } catch { continue; }
     const spec = config.mcpServers?.cua_repl;
-    if (!spec?.command || !spec.args?.length) continue;
-    const paths = localPathArgs(spec.args);
-    if (!paths.length) continue;
-    try { await Promise.all([spec.command, ...paths].map(path => access(path))); } catch { continue; }
+    if (!spec?.command || !Array.isArray(spec.args)) continue;
+    // Newer packages prepend node flags (e.g. `--import file:///…preload.mjs`)
+    // and may launch a self-contained server with flags only. Verify every
+    // path-like argument instead of assuming args[0] is the script.
+    let paths;
+    try {
+      paths = [];
+      for (const arg of spec.args) {
+        if (typeof arg !== 'string') continue;
+        const value = arg.startsWith('-') ? /^--[^=]+=(.+)$/.exec(arg)?.[1] : arg;
+        if (!value || !pathArgument(value)) continue;
+        paths.push(value.startsWith('file:') ? fileURLToPath(value) : value);
+      }
+    } catch { continue; }
+    try { await access(spec.command); for (const path of paths) await access(path); } catch { continue; }
     const env = { ...getDefaultEnvironment(), ...spec.env };
-    for (const name of spec.env_vars || []) if (process.env[name] !== undefined) env[name] = process.env[name];
+    // The bridge supplies its own signing host; inherited access identities
+    // from another host process would be stale and must not leak through.
+    for (const name of ACCESS_ENV_NAMES) delete env[name];
+    for (const name of spec.env_vars || []) if (process.env[name] !== undefined && !ACCESS_ENV_NAMES.includes(name)) env[name] = process.env[name];
     const services = JSON.parse(env.NODE_REPL_TRUSTED_SERVICES || '{}');
     if (!Object.hasOwn(services, 'sky')) services.sky = '@oai/sky/service';
     env.NODE_REPL_TRUSTED_SERVICES = JSON.stringify(services);

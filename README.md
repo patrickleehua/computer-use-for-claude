@@ -10,27 +10,31 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.4-62d6b4?style=flat-square" alt="Version 0.1.4">
+  <img src="https://img.shields.io/badge/version-0.1.5-62d6b4?style=flat-square" alt="Version 0.1.5">
   <img src="https://img.shields.io/badge/platform-Windows_x64-0078D4?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/host-Claude_Code-D97757?style=flat-square" alt="Claude Code">
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A522-5FA04E?style=flat-square" alt="Node.js 22 or newer">
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> ·
+  <a href="#windows-快速开始">Windows 快速开始</a> ·
+  <a href="#macos-实验接入">macOS 实验接入</a> ·
   <a href="#能做什么">能做什么</a> ·
-  <a href="#授权与会话">授权与会话</a> ·
+  <a href="#windows-授权与会话">Windows 授权与会话</a> ·
   <a href="#常见问题">常见问题</a> ·
   <a href="docs/verification.md">验证记录</a>
 </p>
 
 ---
 
-一次安装，以后在任意项目运行 `claude` 即可。浏览器沿用原版 Chrome 扩展和现有登录状态，桌面操作使用本机原版 Windows 运行时；桥接本身不调用 Codex 模型。
+Claude Code 通过 MCP 调用本机 OpenAI Computer Use。Windows 可以使用现有 Chrome 登录状态和原生桌面工具。桥接本身不调用 Codex 模型。
 
-> **当前支持：Windows x64 + Claude Code。** 社区非官方项目。macOS、Linux、Windows ARM64、Claude Desktop 和其他宿主尚未适配或验收。
+| 平台 | 能力 | 验证状态 |
+| --- | --- | --- |
+| Windows x64 + Claude Code | Chrome 与 Windows 应用，支持用户级安装 | 0.1.5 已验证 Codex 插件 `26.1120.50957` 的运行时握手和 Chrome 状态读取 |
+| macOS + Claude Code | 通过本机 Codex Computer Use 操作 Mac 应用 | 实验入口已提交，等待 Mac 真机验收 |
 
-## 快速开始
+## Windows 快速开始
 
 ### 1. 准备环境
 
@@ -71,7 +75,31 @@ claude
 
 安装后日常使用无需再运行 `start.ps1`。可在 Claude 的 `/mcp` 中检查 `codex_cu` 是否已连接。
 
+### 排查连接
+
+- `/mcp` 没有 `codex_cu`：运行 `codex-cu status` 检查用户级注册，安装后重启 Claude。
+- 提示找不到原版运行时：保持 Codex 桌面应用运行，确认已启用 Computer Use 和 Chrome 插件，再运行 `codex-cu doctor`。
+- Chrome 报 `Cannot authenticate the browser access response`：在更新后的源码目录重新运行 `.\install.ps1` 升级到 0.1.5，再重启 Claude。
+
+## macOS 实验接入
+
+准备 Node.js 22+ 和 Claude Code。在 `/Applications` 安装 Codex 或 ChatGPT 桌面应用，在应用内启用 Computer Use，并按系统提示授予所需权限。实验桥接直接连接本机的 `SkyComputerUseClient`，目前只覆盖 Mac 应用工具。Windows 的 Chrome 扩展接入、PowerShell 安装器和权限 hooks 属于另一条链路。
+
+```bash
+git clone https://github.com/patrickleehua/computer-use-for-claude.git
+cd computer-use-for-claude
+npm ci
+claude mcp add --scope local --transport stdio codex_cu_mac -e CODEX_CU_MAC_APPROVALS=ask -- "$(command -v node)" "$PWD/src/macos/bridge.mjs"
+claude
+```
+
+启动 Claude 后，在 `/mcp` 检查 `codex_cu_mac`，再用 `get_app_state` 读取 TextEdit（文本编辑）的状态。接入绑定当前项目和源码绝对路径，移动仓库后需重新注册。命令中的 `ask` 会把原版授权表单转给支持表单的宿主，宿主不支持时取消请求。
+
+在 Mac 上接手时，先验证 MCP 握手和工具列表，再核对首次读取、用户取消和空闲后重新调用。客户端或启动程序路径不同时，可通过注册命令的 `-e` 传入 `COMPUTER_USE_CLIENT_PATH` 或 `COMPUTER_USE_CODEX_LAUNCHER_PATH`。连接异常可传入 `COMPUTER_USE_BRIDGE_DEBUG=1` 查看桥接 stderr。移除实验接入可运行 `claude mcp remove --scope local codex_cu_mac`。
+
 ## 能做什么
+
+以下场景均来自 Windows 后端。
 
 | 场景 | 实际行为 |
 | --- | --- |
@@ -84,7 +112,7 @@ claude
 
 这些能力的实测环境、证据层次与遗留限制见 [验证记录](docs/verification.md)。
 
-## 如何工作
+## Windows 后端如何工作
 
 ```text
 Claude Code                         负责理解任务、推理和决策
@@ -100,6 +128,12 @@ OpenAI / Codex Computer Use
 
 运行时与操作文档从本机安装元数据中发现。本项目不分发 OpenAI 二进制，不安装替代桌面驱动，不修改 Codex 内部文件、扩展、Native Messaging 注册、浏览器 Profile 或 Cookies。
 
+### 新版 Codex 的浏览器访问签名
+
+从原版插件 `26.1120` 起，运行时会要求一个本地“浏览器访问主机”为每次会话的浏览器访问返回 Ed25519 签名；缺失或签名不符会得到 `Cannot authenticate the browser access response`。桥接现在自己充当该主机：每次启动生成一次性密钥，在 `\\.\pipe\codex-cu-browser-access-<uuid>` 上应答 `browser/access`，并通过运行时读取的环境变量传入公钥、管道和调用方身份。签名主机随桥接进程启停，不改动 Codex 文件、扩展或系统注册。
+
+签名主机不替代桥接的授权层：桥接会为原版运行时发来的浏览器访问请求签名放行，实际权限仍由 Claude 的权限模式、原版确认策略和站点策略控制。命名管道默认只对本机当前用户、SYSTEM 和管理员可用；同一用户的其他进程若枚举到该随机管道，也能请求签名，因此请把桥接视为本机受信软件，而不是系统级隔离。
+
 <details>
 <summary><strong>提供给 Claude 的工具</strong></summary>
 
@@ -114,7 +148,7 @@ OpenAI / Codex Computer Use
 
 </details>
 
-## 授权与会话
+## Windows 授权与会话
 
 桥接读取**每次调用时 Claude 的实际权限模式**，不修改你的默认模式，也不保存长期访问授权。
 
@@ -135,7 +169,7 @@ OpenAI / Codex Computer Use
 | --- | --- |
 | `codex-cu --version` | 查看桥接版本 |
 | `codex-cu status` | 查看用户级接入状态 |
-| `codex-cu doctor` | 检查原版运行时能否连接；不等同于界面验收 |
+| `codex-cu doctor` | 检查原版运行时连接及浏览器访问签名主机能否启动；不等同于界面验收 |
 | `codex-cu install` | 重新注册用户级 MCP 与 hooks |
 | `codex-cu uninstall` | 移除本桥接的用户级注册，保留其他配置 |
 | `codex-cu setup <目录>` | 可选：仅为指定项目接入 |
@@ -208,19 +242,23 @@ codex-cu remove .
 
 已验证：真实 Claude 调用原版扩展、网页可见与保留、同进程四轮续用、取消恢复、记事本新文件保存、真实 GitLab CI 只读诊断，以及两个全新目录中的用户级安装。
 
-当前有 **31 项自动回归测试**。真实界面验证和自动测试的范围分别记录在 [验证记录](docs/verification.md)，不将自动测试数量视为完整界面验收。
+当前有 **46 项自动回归测试**。真实界面验证和自动测试的范围分别记录在 [验证记录](docs/verification.md)，不将自动测试数量视为完整界面验收。
 
 ```powershell
 npm ci
 npm test
 node scripts/test-site.mjs
+node scripts/verify-browser-access.mjs
+node scripts/verify-browser-access.mjs --wrong-key
 ```
+
+签名验证脚本使用本机已安装的原版运行时读取现有浏览器状态（不做界面操作）：第一种应被接受，第二种使用错误密钥应被运行时拒绝。
 
 本地测试页只监听 `127.0.0.1`，启动时打印实际地址；数据写入被 Git 忽略的 `.local/`。目前从源码安装，软件包尚未发布到 npm registry。
 
 ## 当前边界
 
-- **仅 Windows x64 + Claude Code。** 其他平台和宿主未适配或验收。
+- **已验收平台为 Windows x64 + Claude Code。** macOS 实验入口需要真机验证。Linux、Windows ARM64 和 Claude Desktop 尚未验收。
 - **桌面操作需要前台和解锁状态。** 原版对部分既有最小化窗口存在观察与激活相互阻塞。新文件任务可创建专用窗口；继续特定旧窗口或未保存文档时，不能擅自换目标。
 - **先核对画面，再输入。** 原版偶尔返回与目标窗口不符的截图；须重新激活并观察一次，仍不符就停止操作。
 - **人工授权 UI 验收仍受阻。** 实际授权协议与脚本宿主应答已验证，不代表真人终端按钮体验已完整通过。

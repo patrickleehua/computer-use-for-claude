@@ -4,8 +4,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { platform, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createPublicKey, verify } from 'node:crypto';
+import { ACCESS_DOMAIN, ACCESS_METHOD } from '../src/browser-access.mjs';
+import { pipeRequest } from './fixtures/pipe.mjs';
 import { getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { runBridge, Turns } from '../src/bridge.mjs';
 import { consentForm, consentAnswer, automaticAccess } from '../src/approvals.mjs';
@@ -15,7 +18,7 @@ async function fixture(t, { approve = false, response, capability = true, hostEr
   const directory = await mkdtemp(join(tmpdir(), 'codex-cu-test-'));
   const log = join(directory, 'lifecycle.jsonl');
   const [a, b] = InMemoryTransport.createLinkedPair();
-  const bridge = await runBridge({ transport: a, logPath: join(directory, 'bridge.jsonl'), runtime: { command: process.execPath, args: [resolve('tests/fixtures/runtime.mjs')], env: { ...getDefaultEnvironment(), FIXTURE_LOG: log, ...(browser ? {FIXTURE_BROWSER:'1'} : {}) }, desktopDocumentation:[new URL('./fixtures/browser.mjs',import.meta.url)] } });
+  const bridge = await runBridge({ transport: a, logPath: join(directory, 'bridge.jsonl'), accessHost: false, runtime: { command: process.execPath, args: [resolve('tests/fixtures/runtime.mjs')], env: { ...getDefaultEnvironment(), FIXTURE_LOG: log, ...(browser ? {FIXTURE_BROWSER:'1'} : {}) }, desktopDocumentation:[new URL('./fixtures/browser.mjs',import.meta.url)] } });
   const client = new Client({ name: 'fixture-client', version: '1' }, { capabilities: capability ? { elicitation: { form: {}, url: {} } } : {} });
   let prompts = 0;
   if (capability) client.setRequestHandler(ElicitRequestSchema, async request => {
@@ -43,6 +46,67 @@ test('preserves original tools, instructions, image blocks, metadata and errors'
   await bind('error'); const error = await call('error', 'error');
   assert.equal(error.isError, true); assert.equal(error.content[0].text, 'original error');
 });
+test('starts its own signing host and releases the pipe on close', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'codex-cu-access-default-'));
+  const envLog = join(directory, 'env.jsonl');
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const bridge = await runBridge({
+    transport: a,
+    logPath: join(directory, 'bridge.jsonl'),
+    runtime: { command: process.execPath, args: [resolve('tests/fixtures/runtime.mjs')], env: { ...getDefaultEnvironment(), FIXTURE_ENV_LOG: envLog }, desktopDocumentation: [new URL('./fixtures/browser.mjs', import.meta.url)] },
+  });
+  t.after(async () => { await bridge.close(); await bridge.server.close(); await b.close(); await rm(directory, { recursive: true, force: true }); });
+  const env = JSON.parse((await readFile(envLog, 'utf8')).trim());
+  assert.match(env.pipe, platform() === 'win32' ? /^\\\\\.\\pipe\\codex-cu-browser-access-/ : /codex-cu-browser-access-[0-9a-f-]+\.sock$/);
+  assert.equal(env.executor, 'claude-code-bridge');
+  const request = { executorId: env.executor, sessionId: 'session', turnId: 'turn', nonce: 'c'.repeat(64) };
+  const reply = await pipeRequest(env.pipe, { jsonrpc: '2.0', id: 1, method: ACCESS_METHOD, params: request });
+  const payload = JSON.stringify({ domain: ACCESS_DOMAIN, request, allowed: true });
+  assert.equal(reply.result.payload, payload);
+  assert.equal(verify(null, Buffer.from(payload), createPublicKey({ key: Buffer.from(env.identity, 'base64'), type: 'spki', format: 'der' }), Buffer.from(reply.result.signature, 'base64')), true);
+  await bridge.close();
+  await assert.rejects(pipeRequest(env.pipe, { jsonrpc: '2.0', id: 2, method: ACCESS_METHOD, params: request }), /ENOENT/);
+});
+
+test('disposes the signing host when the runtime cannot start', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'codex-cu-access-fail-'));
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  let closed = false;
+  await assert.rejects(runBridge({
+    transport: a,
+    logPath: join(directory, 'bridge.jsonl'),
+    accessHost: { env: {}, close: async () => { closed = true; } },
+    runtime: { command: process.execPath, args: ['-e', 'process.exit(1)'], env: { ...getDefaultEnvironment() } },
+  }), /closed|ENOENT|spawn/i);
+  assert.equal(closed, true);
+  await a.close().catch(() => {});
+  await b.close().catch(() => {});
+  await rm(directory, { recursive: true, force: true });
+});
+
+test('forwards the bridge signing host to the runtime and disposes it on close', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'codex-cu-access-'));
+  const envLog = join(directory, 'env.jsonl');
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  let disposed = false;
+  const access = {
+    env: { BROWSER_USE_ACCESS_PIPE_PATH: '\\\\.\\pipe\\test-access', BROWSER_USE_ACCESS_EXECUTOR_ID: 'claude-code-bridge', BROWSER_USE_ACCESS_VERIFYING_IDENTITY: 'test-identity' },
+    close: async () => { disposed = true; },
+  };
+  const bridge = await runBridge({
+    transport: a,
+    accessHost: access,
+    logPath: join(directory, 'bridge.jsonl'),
+    runtime: { command: process.execPath, args: [resolve('tests/fixtures/runtime.mjs')], env: { ...getDefaultEnvironment(), FIXTURE_ENV_LOG: envLog }, desktopDocumentation: [new URL('./fixtures/browser.mjs', import.meta.url)] },
+  });
+  t.after(async () => { await bridge.close(); await bridge.server.close(); await rm(directory, { recursive: true, force: true }); });
+  assert.deepEqual(JSON.parse((await readFile(envLog, 'utf8')).trim()), {
+    pipe: '\\\\.\\pipe\\test-access', executor: 'claude-code-bridge', identity: 'test-identity',
+  });
+  await bridge.close();
+  assert.equal(disposed, true);
+});
+
 test('refuses missing, replayed and ended call identities', async t => {
   const { client, bind, call } = await fixture(t);
   assert.equal((await call('ok')).isError, true);

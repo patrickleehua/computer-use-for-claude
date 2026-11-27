@@ -4,6 +4,13 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { appendFile } from 'node:fs/promises';
 import { consentForm } from '../../src/approvals.mjs';
 import { environment } from './browser.mjs';
+if (process.env.FIXTURE_ENV_LOG) {
+  await appendFile(process.env.FIXTURE_ENV_LOG, `${JSON.stringify({
+    pipe: process.env.BROWSER_USE_ACCESS_PIPE_PATH,
+    executor: process.env.BROWSER_USE_ACCESS_EXECUTOR_ID,
+    identity: process.env.BROWSER_USE_ACCESS_VERIFYING_IDENTITY,
+  })}\n`);
+}
 const browser = process.env.FIXTURE_BROWSER ? environment() : undefined;
 const server = new Server({ name: 'test-original-runtime', version: '1' }, { capabilities: { tools: {} }, instructions: 'Fixture instructions must survive the relay.' });
 const tools = ['js', 'js_reset', 'turn_ended', 'js_add_node_module_dir'].map(name => ({ name, description: name, inputSchema: { type: 'object', additionalProperties: true } }));

@@ -2,9 +2,10 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { discoverRuntime } from './runtime.mjs';
+import { startBrowserAccessHost } from './browser-access.mjs';
 import { setup } from './setup.mjs';
 import { installUser, userStatus } from './user-install.mjs';
-import { readFile } from 'node:fs/promises';
+import { VERSION } from './version.mjs';
 
 const [command = 'status', project] = process.argv.slice(2);
 try {
@@ -16,19 +17,20 @@ try {
   } else if (command === 'status') {
     console.log(JSON.stringify(await userStatus(), null, 2));
   } else if (command === '--version' || command === '-v') {
-    console.log(JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version);
+    console.log(VERSION);
   } else if (command === 'setup' || command === 'remove') {
     const result = await setup(project, { remove: command === 'remove' });
     console.log(`${command === 'setup' ? '已配置' : '已移除'}：${result.project}`);
     if (command === 'setup' && result.disabled) console.log('项目配置有 codex_cu 的禁用记录，请在 Claude 的 /mcp 中确认实际状态；若为 Disabled，选择 Enable 后连接。安装不会覆盖你的禁用选择。');
   } else if (command === 'doctor') {
     const runtime = await discoverRuntime();
-    const client = new Client({ name: 'codex-cu-doctor', version: '0.1.4' });
+    const access = await startBrowserAccessHost();
+    const client = new Client({ name: 'codex-cu-doctor', version: VERSION });
     try {
-      await client.connect(new StdioClientTransport({ command: runtime.command, args: runtime.args, env: runtime.env, stderr: 'inherit' }), { timeout: 20000 });
+      await client.connect(new StdioClientTransport({ command: runtime.command, args: runtime.args, env: { ...runtime.env, ...access.env }, stderr: 'inherit' }), { timeout: 20000 });
       const { tools } = await client.listTools();
-      console.log(JSON.stringify({ status: '运行时可连接', plugin: runtime.version, runtime: runtime.runtimeManifest?.runtime_archive_version, tools: tools.map(t => t.name), note: '连接检查不代表桌面或浏览器操作验收。' }, null, 2));
-    } finally { await client.close(); }
+      console.log(JSON.stringify({ status: '运行时可连接', plugin: runtime.version, runtime: runtime.runtimeManifest?.runtime_archive_version, signingHost: 'ready', tools: tools.map(t => t.name), note: '连接检查与签名主机启动不代表浏览器或桌面操作验收。' }, null, 2));
+    } finally { await client.close(); await access.close(); }
   } else if (['help','--help','-h'].includes(command)) {
     console.log('codex-cu install        一次安装到 Claude 用户级，所有项目可用\ncodex-cu status         查看用户级接入状态\ncodex-cu doctor         检查原版运行时连接\ncodex-cu uninstall      移除用户级接入（保留其他配置）\ncodex-cu setup [目录]   可选：仅为一个项目接入\ncodex-cu remove [目录]  移除该项目接入\ncodex-cu --version      查看版本');
   } else throw Error('未知命令。运行 codex-cu --help 查看用法。');

@@ -9,9 +9,11 @@ import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { discoverRuntime } from './runtime.mjs';
+import { startBrowserAccessHost } from './browser-access.mjs';
 import { consentForm, consentAnswer, automaticAccess } from './approvals.mjs';
 import { BrowserPresenter, openBrowserTool } from './presentation.mjs';
 import { WindowsDesktop, desktopTool, DESKTOP_GUIDANCE } from './desktop.mjs';
+import { VERSION } from './version.mjs';
 
 const ORIGINAL = new Set(['js', 'js_reset']);
 const PUBLIC = new Set([...ORIGINAL, 'open_browser', 'desktop']);
@@ -62,7 +64,7 @@ const contextTool = {
 };
 
 export const diagnosticDirectory = () => join(process.env.LOCALAPPDATA || join(homedir(), 'AppData/Local'), 'codex-cu', 'logs');
-export async function runBridge({ runtime, transport = new StdioServerTransport(), logPath = process.env.CODEX_CU_LOG || join(diagnosticDirectory(), `bridge-${new Date().toISOString().slice(0, 10)}-${process.pid}.jsonl`) } = {}) {
+export async function runBridge({ runtime, transport = new StdioServerTransport(), logPath = process.env.CODEX_CU_LOG || join(diagnosticDirectory(), `bridge-${new Date().toISOString().slice(0, 10)}-${process.pid}.jsonl`), accessHost } = {}) {
   runtime ??= await discoverRuntime();
   const event = async (name, fields = {}) => {
     const line = JSON.stringify({ time: new Date().toISOString(), event: name, ...fields });
@@ -70,13 +72,18 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
     if (logPath) try { await mkdir(dirname(logPath), { recursive: true }); await appendFile(logPath, `${line}\n`); }
     catch { process.stderr.write('Codex CU: 诊断日志无法写入。\n'); }
   };
+  // Codex now requires browser access responses to be signed by a local host.
+  // The bridge is the host for a standalone runtime; `false` disables it for
+  // tests and custom runtimes.
+  const access = accessHost === false ? null : accessHost ?? await startBrowserAccessHost();
+  if (access) await event('browser_access_host', { executor: access.executorId });
   const turns = new Turns();
   const presenter = new BrowserPresenter();
   const desktop = new WindowsDesktop(runtime.desktopDocumentation);
   let server, closed = false, busy = false, approvalNote, activeCall, cleanup = Promise.resolve();
-  const upstreamTransport = new StdioClientTransport({ command: runtime.command, args: runtime.args, env: runtime.env, stderr: 'pipe' });
+  const upstreamTransport = new StdioClientTransport({ command: runtime.command, args: runtime.args, env: { ...runtime.env, ...access?.env }, stderr: 'pipe' });
   upstreamTransport.stderr?.on('data', data => process.stderr.write(data));
-  const upstream = new Client({ name: 'claude-codex-cu', version: '0.1.4' }, { capabilities: { elicitation: { form: {}, url: {} } } });
+  const upstream = new Client({ name: 'claude-codex-cu', version: VERSION }, { capabilities: { elicitation: { form: {}, url: {} } } });
   upstream.setRequestHandler(ElicitRequestSchema, async (request, extra) => {
     if (!activeCall || extra.signal.aborted || closed || activeCall.life.ended) return { action: 'cancel' };
     const automatic = automaticAccess(request.params, activeCall);
@@ -122,7 +129,7 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
       ? { ...tool, description: `${tool.description}\n\nWindows Claude bridge: ${TAB_GUIDANCE}\n${DESKTOP_GUIDANCE}` } : tool), openBrowserTool, desktopTool];
     const endTool = all.find(t => t.name === 'turn_ended');
     await event('runtime_connected', { plugin: runtime.version, runtime: runtime.runtimeManifest?.runtime_archive_version, bridgePid: process.pid, runtimePid: upstreamTransport.pid });
-    server = new Server({ name: 'codex-cu', version: '0.1.4' }, {
+    server = new Server({ name: 'codex-cu', version: VERSION }, {
       capabilities: { tools: {} },
       instructions: `${upstream.getInstructions() || ''}\nThis server connects Claude to the original locally installed OpenAI computer and Chrome extension runtime. Use open_browser for visible website opening, js for browser/general interaction, desktop for Windows native apps, and js_reset to reset the shared kernel. For raw js, the first UI call must be one documented entry point, such as await cua.getState(). Inspect returned instructions before continuing. open_browser performs its own documented initialization. set_turn_context and turn_ended are host hooks; never call them yourself. Screenshots and text may be sent to your configured Claude model provider. Respect the original runtime's permissions and user stops.\n${TAB_GUIDANCE}\n${DESKTOP_GUIDANCE}`,
     });
@@ -152,6 +159,7 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
       // Windows a forced parent exit otherwise need not terminate grandchildren.
       await upstream.callTool({ name: 'js_reset', arguments: {} }, undefined, { timeout: 750 }).catch(() => {});
       await upstream.close();
+      await access?.close();
       await event('bridge_closed');
     }
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...tools, endTool, contextTool] }));
@@ -214,7 +222,7 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
     if (transport instanceof StdioServerTransport) process.stdin.once('end', stop);
     await server.connect(transport);
     return { server, upstream, close, turns };
-  } catch (error) { await upstream.close().catch(() => {}); throw error; }
+  } catch (error) { await upstream.close().catch(() => {}); await access?.close().catch(() => {}); throw error; }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

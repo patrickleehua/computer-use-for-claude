@@ -52,13 +52,15 @@ export function decodeFrames(buffer) {
   return { messages, remaining: buffer.subarray(offset) };
 }
 
-// Keep the runtime's own key order: it compares our payload string byte for
-// byte with JSON.stringify({domain, request, allowed}) of its request object.
-// A transport-only `prepareIab` flag is not part of that comparison.
+// The runtime compares our payload string byte for byte with its own
+// JSON.stringify({domain, request: {executorId, sessionId, turnId, nonce}, allowed}).
+// Since 26.1215 the request also carries `browserSessionId` (and may carry the
+// transport-only `prepareIab`); neither is part of the signed request, and
+// browserSessionId only appears in the payload together with a session pipe
+// key, which this host does not issue.
+export const SIGNED_REQUEST_KEYS = Object.freeze(['executorId', 'sessionId', 'turnId', 'nonce']);
 function signedRequest(params) {
-  const request = Object.create(null);
-  for (const key of Object.keys(params)) if (key !== 'prepareIab') request[key] = params[key];
-  return request;
+  return Object.fromEntries(SIGNED_REQUEST_KEYS.map(key => [key, params[key]]));
 }
 
 function rpcError(id, code, message) {

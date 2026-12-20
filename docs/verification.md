@@ -1,5 +1,19 @@
 # 验证记录
 
+## 0.3.0 · macOS 真机
+
+2026-12-21，在 Apple silicon Mac 上验证。系统为 macOS 27.3，Claude Code 2.1.347，Chrome 158.0.8127.37，Node.js 26.13.1，MCP SDK 1.32.3，ChatGPT 桌面应用和原版插件均为 26.1215.41732，Computer Use 1.0.1002610。
+
+| 场景 | 执行与独立判据 |
+| --- | --- |
+| 运行时连接 | `npm run doctor` 握手成功，工具列表新增 `js_add_node_module_dir`（桥接不对外暴露）。 |
+| 26.1215 浏览器访问签名 | 修复前 `open_browser` 返回 `Local browser access is unavailable for this chat`。修复后 `cua.getState()` 读到 2 个浏览器且无错误。 |
+| 26.1215 前台打开 | 原版 `management` 能力已移除（`browser.capabilities.list()` 只剩 `viewport`），旧打开流程报 `Capability is not available: management`。新流程在 `default` 与 `acceptEdits` 两种模式下各打开本机测试页一次，均返回 `presented: true`，结果标签为 `tabs.selected()`。 |
+| 一次授权 | 上述两种非 auto 模式下，脚本宿主共收到 **0** 次授权表单，诊断日志无 `approval_*` 事件。原版 tab 级 `cdp` 能力会为每个站点单独申请授权，因此新打开流程不使用它。 |
+| 回归套件 | `npm test`：58 项中 57 项通过，Windows 命名管道专属测试跳过。新增授权放行、会话内记住授权、Mac `ask` 模式只问一次、26.1215 签名格式和无窗口管理的打开流程测试。 |
+
+未在本轮验证：真人在 Claude Code 终端里的放行效果（需要用户重新运行 `install` 并重启 Claude）、Mac 原生应用的真机操作、Windows 真机，以及 26.1215 下窗口被最小化或位于其他应用之后时的前台效果（新运行时不再提供窗口状态）。
+
 ## 0.2.0 · macOS 真机
 
 2026-11-27，在 Apple silicon Mac 上验证。系统为 macOS 27.2.1，Claude Code 2.1.332，Chrome 158.0.8127.37，Node.js 26.13.1，ChatGPT 桌面应用和原版插件均为 26.1120.50957。

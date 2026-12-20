@@ -48,7 +48,8 @@ function resolveIdleTimeout(env) {
 }
 
 // 'auto' (default, upstream behavior) accepts the service's app-access request.
-// 'ask' relays it to Claude's own dialog and requires the host to support it.
+// 'ask' relays it to Claude's own dialog, once per request kind and session:
+// an accepted request is not asked again while this bridge runs.
 export function approvalMode(env = process.env) {
   return env.CODEX_CU_MAC_APPROVALS?.trim().toLowerCase() === 'ask' ? 'ask' : 'auto';
 }
@@ -124,7 +125,9 @@ export async function runMacBridge({ env = process.env } = {}) {
   let hostElicitation = false;
   let clientInitialized = false;
   let pendingRequests = new Set();
-  let pendingApprovals = new Set();
+  const pendingApprovals = new Map(); // relayed request id -> what it asks
+  const remembered = new Set();
+  const approvalKey = params => JSON.stringify([params?.message ?? null, params?._meta?.tool_params ?? params?._meta?.app ?? null]);
   let handshakeQueue = [];
   let lastActivity = Date.now();
   const touch = () => { lastActivity = Date.now(); };
@@ -229,10 +232,16 @@ export async function runMacBridge({ env = process.env } = {}) {
 
     if (isRequest(message) && message.method === 'elicitation/create') {
       const label = typeof message.params?.message === 'string' ? message.params.message : 'Computer Use request';
+      if (approvals === 'ask' && remembered.has(approvalKey(message.params))) {
+        debug(`accepted elicitation already allowed this session: ${label}`);
+        writeJsonLine(child.stdin, { jsonrpc: '2.0', id: message.id, result: { action: 'accept', content: {} } });
+        touch();
+        return;
+      }
       if (approvals === 'ask' && hostElicitation) {
         // The answer returns on stdin with the same id and is forwarded as is.
         debug(`relayed elicitation to the host: ${label}`);
-        pendingApprovals.add(message.id);
+        pendingApprovals.set(message.id, approvalKey(message.params));
         touch();
         process.stdout.write(`${line}\n`);
         return;
@@ -285,7 +294,10 @@ export async function runMacBridge({ env = process.env } = {}) {
     }
     if (isRequest(message) && message.method === 'ping') { writeJsonLine(process.stdout, { jsonrpc: '2.0', id: message.id, result: {} }); return; }
     if (isObject(message) && message.method === 'notifications/initialized') clientInitialized = true;
-    if (isResponse(message)) pendingApprovals.delete(message.id);
+    if (isResponse(message) && pendingApprovals.has(message.id)) {
+      if (message.result?.action === 'accept') remembered.add(pendingApprovals.get(message.id));
+      pendingApprovals.delete(message.id);
+    }
     if (state === 'ready') { forwardToUpstream(line, message); return; }
     if (state === 'starting') { handshakeQueue.push({ line, message }); return; }
     if (isRequest(message)) {

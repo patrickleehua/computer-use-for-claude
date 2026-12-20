@@ -73,3 +73,31 @@ test('kernel invalidation rebinds a retained result without repeating creation o
   assert.equal(next.tab_id,first.tab_id);assert.equal(next.window_id,first.window_id);
   assert.equal(next.retained,true);assert.equal(env.mutations.filter(m=>m.type==='create').length,1);
 });
+
+test('Codex 26.1215 without management: the selected new tab is presented and retained, no window mutation', async () => {
+  const env=environment({noManagement:true}), presenter=new BrowserPresenter();
+  const result=await presenter.open({url:'https://example.com'},env.invoke);
+  assert.equal(result.isError,undefined,JSON.stringify(result));
+  const state=evidence(result);
+  assert.equal(state.presented,true); assert.equal(state.active,true); assert.equal(state.retained,true);
+  assert.equal(state.url,'https://example.com/'); assert.match(state.window_check,/not offered/);
+  assert.equal(env.mutations.filter(m=>m.type!=='create').length,0);
+  assert.deepEqual(env.marks,[Number(state.tab_id)]);
+});
+
+test('Codex 26.1215: repeat open reuses the still-selected result, and opens a new one after the user moves on', async () => {
+  const env=environment({noManagement:true}), presenter=new BrowserPresenter();
+  const first=evidence(await presenter.open({url:'https://example.com'},env.invoke));
+  const second=evidence(await presenter.open({url:'https://example.com'},env.invoke));
+  assert.equal(second.tab_id,first.tab_id); assert.equal(env.mutations.filter(m=>m.type==='create').length,1);
+  env.select(1);
+  const third=evidence(await presenter.open({url:'https://example.com'},env.invoke));
+  assert.notEqual(third.tab_id,first.tab_id); assert.equal(third.presented,true);
+  assert.equal(env.tabs.get(1).url,'https://user.example/');
+});
+
+test('Codex 26.1215: a background-created tab is not reported as shown', async () => {
+  const env=environment({noManagement:true,createInBackground:true}), presenter=new BrowserPresenter();
+  const result=await presenter.open({url:'https://example.com'},env.invoke);
+  assert.equal(result.isError,true); assert.equal(evidence(result).presented,false); assert.equal(env.marks.length,0);
+});

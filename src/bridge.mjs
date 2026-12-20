@@ -10,7 +10,7 @@ import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { resolveRuntime } from './runtime.mjs';
 import { startBrowserAccessHost } from './browser-access.mjs';
-import { consentForm, consentAnswer, automaticAccess } from './approvals.mjs';
+import { consentForm, consentAnswer, automaticAccess, sessionKey } from './approvals.mjs';
 import { BrowserPresenter, openBrowserTool } from './presentation.mjs';
 import { WindowsDesktop, desktopTool, DESKTOP_GUIDANCE } from './desktop.mjs';
 import { VERSION } from './version.mjs';
@@ -84,6 +84,8 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
   const desktopGuidance = desktop ? DESKTOP_GUIDANCE : '';
   const desktopInstruction = desktop ? 'Use desktop for Windows native apps. ' : 'Use the separate codex_cu_mac server for native Mac apps. ';
   let server, closed = false, busy = false, approvalNote, activeCall, closePromise, cleanup = Promise.resolve();
+  // Accepted approvals live as long as this bridge, i.e. one Claude session.
+  const remembered = new Set();
   const upstreamTransport = new StdioClientTransport({ command: runtime.command, args: runtime.args, env: { ...runtime.env, ...access?.env }, stderr: 'pipe' });
   upstreamTransport.stderr?.on('data', data => process.stderr.write(data));
   const upstream = new Client({ name: 'claude-codex-cu', version: VERSION }, { capabilities: { elicitation: { form: {}, url: {} } } });
@@ -91,7 +93,12 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
     if (!activeCall || extra.signal.aborted || closed || activeCall.life.ended) return { action: 'cancel' };
     const automatic = automaticAccess(request.params, activeCall);
     if (automatic) {
-      await event('approval_answered', { action: 'accept', source: 'claude_mode', mode: activeCall.permissionMode, kind: automatic.kind });
+      await event('approval_answered', { action: 'accept', source: 'tool_allowed', mode: activeCall.permissionMode, kind: automatic.kind });
+      return { action: 'accept', content: {} };
+    }
+    const key = sessionKey(request.params);
+    if (key && remembered.has(key)) {
+      await event('approval_answered', { action: 'accept', source: 'session', mode: activeCall.permissionMode });
       return { action: 'accept', content: {} };
     }
     if (activeCall?.permissionMode === 'dontAsk') {
@@ -111,6 +118,7 @@ export async function runBridge({ runtime, transport = new StdioServerTransport(
       const form = consentForm(request.params);
       const raw = await server.elicitInput(form?.request || request.params, { signal: extra.signal, timeout: 600000 });
       const response = form ? consentAnswer(form, raw) : raw;
+      if (key && response.action === 'accept') remembered.add(key);
       if (response.action === 'cancel') approvalNote = '授权界面已取消，未收到允许。桥接没有提交持久化决定；不要把取消解释为用户永久拒绝。';
       if (response.action === 'decline') approvalNote = 'Claude 宿主返回了 Decline，桥接按原样拒绝本次请求。仅凭此响应不能确定拒绝来自人工选择还是宿主 hook，也不能确定原版设置的保存时长。';
       await event('approval_answered', { action: response.action, hostAction: raw.action, ms: Date.now() - started });

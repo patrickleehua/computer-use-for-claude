@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.2.0-62D6B4?style=flat-square" alt="版本 0.2.0"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.3.0-62D6B4?style=flat-square" alt="版本 0.3.0"></a>
   <img src="https://img.shields.io/badge/macOS-Apple_silicon-444A57?style=flat-square" alt="macOS Apple silicon">
   <img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/Claude-Code-D97757?style=flat-square" alt="Claude Code">
@@ -32,10 +32,10 @@
 | --- | --- | --- |
 | 打开并显示 Chrome 页面 | `codex_cu` | `codex_cu` |
 | 脚本自动化、表单填写、截图、跨轮续用 | `codex_cu` | `codex_cu` |
-| 原生桌面应用 | `codex_cu_mac`，按需注册 | `codex_cu` 内的 `desktop` |
+| 原生桌面应用 | `codex_cu_mac`，安装时自动注册 | `codex_cu` 内的 `desktop` |
 | 用户级接入 | Node.js 命令 | PowerShell 安装器 |
 
-**0.2.0 新增 macOS 正式 Chrome 接入。** 浏览器入口现在通过桌面应用内置的签名启动器发现原版扩展。已完成本地表单、截图、取消恢复和标签页保留的真机验证。[版本记录](CHANGELOG.md) · [验证详情](docs/verification.md#020--macos-真机)
+**0.3.0：一次授权，不再逐步询问。** 安装时把电脑操作工具加入 Claude 放行列表；只要任务里的工具调用被放行，打开网站和普通应用就不会再弹授权。高风险应用和单独的敏感操作在本会话内只问一次。同时适配原版插件 26.1215（新的浏览器访问签名，以及移除了窗口管理能力的新运行时）。[版本记录](CHANGELOG.md) · [验证详情](docs/verification.md#030--macos-真机)
 
 Windows x64 已复测用户级安装、跨目录连接，以及 Chrome 前台打开、表单保存、截图和取消恢复。[Windows 验证记录](docs/verification.md#020--windows-x64-真机)
 
@@ -58,23 +58,26 @@ node src/cli.mjs install
 node src/cli.mjs doctor
 ```
 
-重启 Claude Code，在 `/mcp` 检查 `codex_cu` 已连接。按当前安装方式，Claude 会从这个源码目录启动桥接，请保留目录位置。更新源码和依赖后重启 Claude 即可。
+`install` 会注册 `codex_cu`（Chrome）和 `codex_cu_mac`（Mac 原生应用），并把它们的工具加入 Claude 用户级放行列表，任务中不会再逐步询问。旧版按 `CODEX_CU_MAC_APPROVALS=ask` 注册的 `codex_cu_mac` 会被自动替换；其他来源的同名配置不会改动。
+
+重启 Claude Code，在 `/mcp` 检查 `codex_cu` 和 `codex_cu_mac` 已连接。按当前安装方式，Claude 会从这个源码目录启动桥接，请保留目录位置。更新源码后重新运行 `npm ci` 和 `node src/cli.mjs install`，再重启 Claude。
 
 <details>
-<summary><strong>同时启用 Mac 原生应用工具</strong></summary>
+<summary><strong>Mac 原生应用工具</strong></summary>
 
-在仓库目录运行以下命令，为用户级配置添加 `codex_cu_mac`。原生 App 的访问请求会在交互式 Claude Code 中显示授权表单。
+`install` 已注册 `codex_cu_mac`。重启 Claude Code，试着读取 TextEdit（文本编辑）的窗口和截图。编辑支持设值的输入区时，可用 `set_value` 完整输入中文或 emoji，再用 `super+s` 保存。
+
+如果你确实想让每个 App 首次访问时都弹表单确认，可以手动改用 `ask` 注册。此时同一个 App 在本会话内只问一次：
 
 ```bash
+claude mcp remove --scope user codex_cu_mac
 claude mcp add --scope user --transport stdio codex_cu_mac \
   -e CODEX_CU_MAC_APPROVALS=ask -- "$(command -v node)" "$PWD/src/macos/bridge.mjs"
 ```
 
-重启 Claude Code，试着读取 TextEdit（文本编辑）的窗口和截图。编辑支持设值的输入区时，可用 `set_value` 完整输入中文或 emoji，再用 `super+s` 保存。
-
 </details>
 
-卸载 Chrome 接入时在仓库目录运行 `node src/cli.mjs uninstall`。如果也注册了 Mac 原生应用工具，运行 `claude mcp remove --scope user codex_cu_mac`。
+卸载时在仓库目录运行 `node src/cli.mjs uninstall`，会一并移除 `codex_cu`、本桥接注册的 `codex_cu_mac`、放行规则和 hooks，其他配置保留。
 
 ## Windows 快速开始
 
@@ -86,7 +89,7 @@ cd computer-use-for-claude
 .\install.ps1
 ```
 
-安装器把桥接软件包复制到 npm 全局目录，然后注册用户级 MCP 与 hooks。可以从任意项目目录运行 `claude`。重启已有会话，在 `/mcp` 确认服务。升级时从新版源码目录重新运行安装器。
+安装器把桥接软件包复制到 npm 全局目录，然后注册用户级 MCP、hooks 和工具放行规则。可以从任意项目目录运行 `claude`。重启已有会话，在 `/mcp` 确认服务。升级时从新版源码目录重新运行安装器。
 
 <details>
 <summary><strong>项目级安装和卸载</strong></summary>
@@ -112,20 +115,20 @@ npm uninstall --global codex-computer-use-for-claude-windows
 | 「用文本编辑打开指定 Mac 测试文件，写入中文，保存后核对正文。」 | `codex_cu_mac` |
 | 「用记事本打开指定 Windows 测试文件，输入『你好，Windows ✅』并保存。」 | `desktop` |
 
-`open_browser` 会检查标签页是否选中、窗口是否聚焦且未最小化，再返回 `presented: true`。工具标记结果页后返回 `retained: true`，该页可在当前回合和桥接结束后保留。后续操作可继续使用同一标签页。
+`open_browser` 返回 `presented: true` 之前会核对结果：原版运行时提供窗口管理能力时（26.1120 及更早），检查标签选中、窗口聚焦且未最小化；26.1215 起原版移除了窗口管理能力，改为确认结果标签是浏览器当前选中的标签，并在 `window_check` 中注明窗口状态无法核对。工具标记结果页后返回 `retained: true`，该页可在当前回合和桥接结束后保留。后续操作可继续使用同一标签页。
 
 ### 授权与会话
 
-Chrome 和 Windows 桌面入口使用 Claude hooks 同步每次调用的身份、权限模式与回合状态。交互授权的 **Accept** 允许一次，**Decline** 拒绝，**Esc** 取消。原版站点策略和敏感操作确认继续生效。
+用户让 Claude 操作电脑，就是授权了这项任务。桥接按以下规则处理授权，不再逐步打断：
 
-| Claude 模式 | 普通网站和低风险应用访问 |
+| 请求 | 处理 |
 | --- | --- |
-| `auto` / `bypassPermissions` | 按当前模式自动应答允许的访问 |
-| `manual` / `default` / `acceptEdits` / `plan` | 使用交互授权表单 |
-| `dontAsk` | 需要授权时取消 |
-| 未知或缺失 | 回退到交互授权 |
+| Claude 调用 `codex_cu` / `codex_cu_mac` 的工具 | `install` 已加入放行列表，不再弹「是否允许」 |
+| 打开普通网站、访问低风险应用 | 工具调用已被放行，所有 Claude 模式下都自动允许 |
+| 高风险应用、单独命名的敏感操作 | 弹一次表单；**Accept** 后本会话内同一操作不再询问，**Decline** 下次仍会询问 |
+| `dontAsk` 模式下的上一类请求 | 取消，不弹框 |
 
-Mac 原生应用入口单独转发原版授权。按上面的 `ask` 方式注册时，无表单能力的宿主会取消请求。客户端默认空闲 60 秒释放，下一次调用会自动重连。
+原版自身的站点策略和模型层面的敏感操作确认（如提交付款、发送消息前先说明）继续生效。Chrome 和 Windows 桌面入口通过 Claude hooks 同步每次调用的身份与回合状态。Mac 原生应用客户端默认空闲 60 秒释放，下一次调用会自动重连。
 
 桥接使用本机已安装的原版组件。推理由 Claude Code 提供，页面内容、界面文字和截图可能发送给你配置的模型提供方。
 
@@ -135,6 +138,8 @@ Mac 原生应用入口单独转发原版授权。按上面的 `ask` 方式注册
 | --- | --- |
 | `/mcp` 没有工具 | 重启 Claude Code，检查项目是否禁用了同名服务。用 `codex-cu status` 检查用户级配置，Mac 源码安装可用 `node src/cli.mjs status`。 |
 | `Browser is not available: chrome` | 确认桥接版本为 `0.2.0` 或更新，桌面应用的 Chrome 插件与当前 Chrome 的官方扩展均已启用。 |
+| `Local browser access is unavailable for this chat` 或 `Capability is not available: management` | 原版插件已升级到 26.1215 或更新，请把桥接更新到 `0.3.0` 并重启 Claude。 |
+| 每次操作都弹「是否允许」 | 运行 `node src/cli.mjs install`（Windows 重新运行 `install.ps1`）写入放行规则，然后重启 Claude。项目级 `.claude/settings` 或组织策略里的 `ask`/`deny` 规则优先于用户级放行。 |
 | `Cannot authenticate the browser access response` | 用新版入口重启 Claude Code，并在源码目录运行下方的签名检查。 |
 | Mac 找不到签名启动器 | 确认桌面应用位于 `/Applications`，或在相应 MCP 服务的环境中设置 `COMPUTER_USE_CODEX_LAUNCHER_PATH`。 |
 | Mac 原生应用工具找不到客户端 | 在桌面应用启用 Computer Use；自定义客户端路径可通过 `COMPUTER_USE_CLIENT_PATH` 指定。 |

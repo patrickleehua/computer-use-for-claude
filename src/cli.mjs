@@ -12,7 +12,11 @@ try {
   if (['install', 'uninstall'].includes(command)) {
     if (project) throw Error('用户级安装无需项目目录。用法：codex-cu install | uninstall');
     const result = await installUser({ remove: command === 'uninstall' });
-    console.log(`${command === 'install' ? '已安装到 Claude 用户级：以后在任意目录直接运行 claude。' : '已移除 Claude 用户级注册及本桥接 hooks；其他配置保留。'}\n${result.mcpPath}\n${result.settingsPath}`);
+    console.log(`${command === 'install' ? '已安装到 Claude 用户级：以后在任意目录直接运行 claude。电脑操作工具已加入放行列表，任务中不再逐步询问。' : '已移除 Claude 用户级注册、放行规则及本桥接 hooks；其他配置保留。'}\n${result.mcpPath}\n${result.settingsPath}`);
+    const macNotes = { added: 'Mac 原生应用（codex_cu_mac）已注册。', updated: 'Mac 原生应用（codex_cu_mac）已更新为一次授权模式。', removed: 'Mac 原生应用（codex_cu_mac）已移除。',
+      foreign: '已有另一个来源的 codex_cu_mac 配置，未改动。' };
+    if (macNotes[result.mac]) console.log(macNotes[result.mac]);
+    else if (result.mac?.startsWith('failed')) console.log(`Mac 原生应用（codex_cu_mac）注册失败：${result.mac.slice(8)}`);
     if (command === 'install') console.log('请重新启动已有 Claude 会话。被项目禁用/覆盖的同名服务仍遵循原项目设置；在 /mcp 检查 codex_cu。Codex 桌面应用仍需保持运行。');
   } else if (command === 'status') {
     console.log(JSON.stringify(await userStatus(), null, 2));

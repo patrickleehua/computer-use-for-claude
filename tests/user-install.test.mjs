@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installUser } from '../src/user-install.mjs';
-import { bridgeHooks } from '../src/setup.mjs';
+import { bridgeHooks, allowed } from '../src/setup.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -25,13 +25,14 @@ async function environment(t) {
   const settings={model:'keep-model',env:{EXAMPLE:'keep-value'},hooks:{PreToolUse:[{matcher:'Read',hooks:[{type:'command',command:'keep'}]}]},permissions:{allow:['Read'],deny:['Bash(danger)']},disabledMcpjsonServers:['codex_cu']};
   await writeFile(paths.mcpPath,JSON.stringify(config));await writeFile(paths.settingsPath,JSON.stringify(settings));
   const spec={type:'stdio',command:process.execPath,args:[join(directory,'installed package/src/bridge.mjs')]},commands=[];
+  const macSpec={type:'stdio',command:process.execPath,args:[join(directory,'installed package/src/macos/bridge.mjs')]};
   const runClaude=async args=>{
-    commands.push(args);assert.equal(args[3],'user');assert.equal(args[4],'codex_cu');
+    commands.push(args);assert.equal(args[3],'user');assert.ok(['codex_cu','codex_cu_mac'].includes(args[4]));
     const current=JSON.parse(await readFile(paths.mcpPath,'utf8'));
-    if(args[1]==='add-json')current.mcpServers.codex_cu=JSON.parse(args[5]);else delete current.mcpServers.codex_cu;
+    if(args[1]==='add-json')current.mcpServers[args[4]]=JSON.parse(args[5]);else delete current.mcpServers[args[4]];
     await writeFile(paths.mcpPath,JSON.stringify(current));
   };
-  return{directory,paths,spec,runClaude,commands,config,settings};
+  return{directory,paths,spec,macSpec,platform:'win32',runClaude,commands,config,settings};
 }
 
 test('user install is repeatable, updates only its own hooks and uninstalls without losing user settings',async t=>{
@@ -41,7 +42,7 @@ test('user install is repeatable, updates only its own hooks and uninstalls with
   assert.deepEqual(config,{...env.config,mcpServers:{...env.config.mcpServers,codex_cu:env.spec}});
   const settings=JSON.parse(await readFile(env.paths.settingsPath,'utf8'));
   for(const key of ['model','env','disabledMcpjsonServers'])assert.deepEqual(settings[key],env.settings[key]);
-  assert.deepEqual(settings.permissions.allow,['Read']);assert.ok(settings.permissions.deny.includes('Bash(danger)'));
+  assert.deepEqual(settings.permissions.allow,['Read',...allowed]);assert.ok(settings.permissions.deny.includes('Bash(danger)'));
   assert.equal(settings.hooks.PreToolUse.length,2);
   // Model a mixed group and stale previously installed hooks during upgrade.
   settings.hooks.Stop[0].hooks.push({type:'command',command:'keep stop'});
@@ -84,4 +85,32 @@ test('registration failure leaves user settings untouched and unconfirmed succes
   assert.equal(await readFile(env.paths.settingsPath,'utf8'),before);
   await assert.rejects(installUser({...env,runClaude:async()=>{}}),/未确认/);
   assert.equal(await readFile(env.paths.settingsPath,'utf8'),before);
+});
+
+test('macOS install allows the bridge tools once and replaces an older per-app ask registration of this bridge',async t=>{
+  const env=await environment(t),darwin={...env,platform:'darwin'};
+  const config=JSON.parse(await readFile(env.paths.mcpPath,'utf8'));
+  config.mcpServers.codex_cu_mac={...env.macSpec,env:{CODEX_CU_MAC_APPROVALS:'ask'}};
+  await writeFile(env.paths.mcpPath,JSON.stringify(config));
+  assert.equal((await installUser(darwin)).mac,'updated');
+  let current=JSON.parse(await readFile(env.paths.mcpPath,'utf8'));
+  assert.deepEqual(current.mcpServers.codex_cu_mac,env.macSpec);
+  assert.equal((await installUser(darwin)).mac,'present');
+  const settings=JSON.parse(await readFile(env.paths.settingsPath,'utf8'));
+  for(const rule of ['mcp__codex_cu__js','mcp__codex_cu__open_browser','mcp__codex_cu_mac'])assert.ok(settings.permissions.allow.includes(rule));
+  assert.ok(!settings.permissions.allow.includes('mcp__codex_cu__set_turn_context'));
+  assert.equal((await installUser({...darwin,remove:true})).mac,'removed');
+  current=JSON.parse(await readFile(env.paths.mcpPath,'utf8'));
+  assert.equal(current.mcpServers.codex_cu_mac,undefined);
+  assert.deepEqual(JSON.parse(await readFile(env.paths.settingsPath,'utf8')).permissions,env.settings.permissions);
+});
+
+test('a codex_cu_mac server from another source is never replaced or removed',async t=>{
+  const env=await environment(t),darwin={...env,platform:'darwin'};
+  const config=JSON.parse(await readFile(env.paths.mcpPath,'utf8'));
+  config.mcpServers.codex_cu_mac={command:'someone-else',args:['other.mjs']};
+  await writeFile(env.paths.mcpPath,JSON.stringify(config));
+  assert.equal((await installUser(darwin)).mac,'foreign');
+  assert.equal((await installUser({...darwin,remove:true})).mac,'foreign');
+  assert.deepEqual(JSON.parse(await readFile(env.paths.mcpPath,'utf8')).mcpServers.codex_cu_mac,config.mcpServers.codex_cu_mac);
 });

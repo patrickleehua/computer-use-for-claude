@@ -4,7 +4,7 @@ import { dirname, join, resolve, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { SERVER, configureHooks, readJson, save } from './setup.mjs';
+import { SERVER, MAC_SERVER, configureHooks, readJson, save } from './setup.mjs';
 
 const execute = promisify(execFile);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -13,6 +13,7 @@ export const userPaths = () => ({
   settingsPath: join(process.env.CLAUDE_CONFIG_DIR ? resolve(process.env.CLAUDE_CONFIG_DIR) : join(homedir(), '.claude'), 'settings.json'),
 });
 export const installedSpec = () => ({ type: 'stdio', command: process.execPath, args: [join(root, 'src/bridge.mjs')] });
+export const installedMacSpec = () => ({ type: 'stdio', command: process.execPath, args: [join(root, 'src/macos/bridge.mjs')] });
 export const sameServer = (a, b) => a?.command === b.command && (a.type || 'stdio') === 'stdio' &&
   JSON.stringify(a.args) === JSON.stringify(b.args) && !a.url && !Object.keys(a.env || {}).length;
 
@@ -32,7 +33,27 @@ export async function claudeCommand(args) {
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const raw = async path => { try { return await readFile(path, 'utf8'); } catch (error) { if(error.code === 'ENOENT') return null; throw error; } };
-export async function installUser({ remove = false, paths = userPaths(), spec = installedSpec(), runClaude = claudeCommand } = {}) {
+// macOS native apps run through a second server. An older registration of this
+// same bridge (e.g. with CODEX_CU_MAC_APPROVALS=ask, which asked before every
+// app) is replaced; a server of the same name from elsewhere is left alone.
+async function syncMacServer({ remove, mcpPath, macSpec, runClaude }) {
+  const previous = (await readJson(mcpPath)).mcpServers?.[MAC_SERVER];
+  const ours = previous && Array.isArray(previous.args) && previous.args[0] === macSpec.args[0];
+  try {
+    if (remove) {
+      if (!ours) return previous ? 'foreign' : 'absent';
+      await runClaude(['mcp', 'remove', '--scope', 'user', MAC_SERVER]);
+      return 'removed';
+    }
+    if (previous && sameServer(previous, macSpec)) return 'present';
+    if (previous && !ours) return 'foreign';
+    if (previous) await runClaude(['mcp', 'remove', '--scope', 'user', MAC_SERVER]);
+    await runClaude(['mcp', 'add-json', '--scope', 'user', MAC_SERVER, JSON.stringify(macSpec)]);
+    return previous ? 'updated' : 'added';
+  } catch (error) { return `failed: ${error.message}`; }
+}
+
+export async function installUser({ remove = false, paths = userPaths(), spec = installedSpec(), macSpec = installedMacSpec(), platform = process.platform, runClaude = claudeCommand } = {}) {
   const { mcpPath, settingsPath } = paths;
   const config = await readJson(mcpPath);
   if (!object(config) || (config.mcpServers !== undefined && !object(config.mcpServers))) throw Error('现有 Claude 用户 MCP 配置格式错误，未写入。');
@@ -66,7 +87,8 @@ export async function installUser({ remove = false, paths = userPaths(), spec = 
     }
     throw error;
   }
-  return { scope: 'user', mcpPath, settingsPath, command: spec.command, bridgePath: spec.args[0] };
+  const mac = platform === 'darwin' || remove ? await syncMacServer({ remove, mcpPath, macSpec, runClaude }) : 'not_macos';
+  return { scope: 'user', mcpPath, settingsPath, command: spec.command, bridgePath: spec.args[0], mac };
 }
 
 export async function userStatus() {

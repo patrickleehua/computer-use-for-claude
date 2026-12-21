@@ -61,6 +61,17 @@ test('signs the runtime payload exactly, without the transport-only prepareIab f
   assert.equal(host.verifyingIdentity, host.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'));
 });
 
+test('signs the 26.1215 payload: browserSessionId is sent but not signed', async () => {
+  const host = createBrowserAccessHost();
+  // Same order as the runtime's own request, which differs from the signed one.
+  const sent = { browserSessionId: 'browser-session', nonce: request.nonce, turnId: request.turnId, sessionId: request.sessionId, executorId: request.executorId };
+  const response = await host.respond({ jsonrpc: '2.0', id: 8, method: ACCESS_METHOD, params: { ...sent, prepareIab: true } });
+  // Mirrors the runtime's check: JSON.stringify({domain, request: {executorId, sessionId, turnId, nonce}, allowed, browserSessionId: undefined, sessionPipeKey: undefined}).
+  const expected = JSON.stringify({ domain: ACCESS_DOMAIN, request: { executorId: sent.executorId, sessionId: sent.sessionId, turnId: sent.turnId, nonce: sent.nonce }, allowed: true, browserSessionId: undefined, sessionPipeKey: undefined });
+  assert.equal(response.result.payload, expected);
+  assert.equal(verify(null, Buffer.from(response.result.payload), host.publicKey, Buffer.from(response.result.signature, 'base64')), true);
+});
+
 test('signs a refusal when the bridge policy declines', async () => {
   const host = createBrowserAccessHost({ authorize: () => false });
   const response = await host.respond({ jsonrpc: '2.0', id: 1, method: ACCESS_METHOD, params: request });

@@ -4,7 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
 export const SERVER = 'codex_cu';
+export const MAC_SERVER = 'codex_cu_mac';
 const internal = [`mcp__${SERVER}__set_turn_context`, `mcp__${SERVER}__turn_ended`];
+// The user asks once, in the task itself. Without these rules Claude stops to
+// confirm every single click, type and screenshot of the task.
+export const allowed = [...['js', 'js_reset', 'open_browser', 'desktop'].map(tool => `mcp__${SERVER}__${tool}`), `mcp__${MAC_SERVER}`];
 const turnEnd = event => ({ hooks: [{ type: 'mcp_tool', server: SERVER, tool: 'turn_ended', input: {
   hook_event_name: event, session_id: '${session_id}', turn_id: '${prompt_id}',
 } }] });
@@ -39,10 +43,15 @@ export function configureHooks(settings, { remove = false } = {}) {
     if (!hooks[event].length) delete hooks[event];
   }
   if (!remove) for (const [event, entries] of Object.entries(bridgeHooks())) (hooks[event] ??= []).push(...entries);
-  const deny = settings.permissions?.deny || [];
+  const permissions = settings.permissions ?? {};
+  if (typeof permissions !== 'object' || Array.isArray(permissions)) throw Error('现有 permissions 格式错误，未写入配置。');
+  const deny = permissions.deny || [], allow = permissions.allow || [];
   if (!Array.isArray(deny)) throw Error('现有 permissions.deny 格式错误，未写入配置。');
-  settings.permissions ??= {};
-  settings.permissions.deny = [...deny.filter(rule => !internal.includes(rule)), ...(remove ? [] : internal)];
+  if (!Array.isArray(allow)) throw Error('现有 permissions.allow 格式错误，未写入配置。');
+  settings.permissions = permissions;
+  permissions.deny = [...deny.filter(rule => !internal.includes(rule)), ...(remove ? [] : internal)];
+  permissions.allow = [...allow.filter(rule => !allowed.includes(rule)), ...(remove ? [] : allowed)];
+  if (!permissions.allow.length) delete permissions.allow;
   return settings;
 }
 export async function setup(project = process.cwd(), { remove = false } = {}) {

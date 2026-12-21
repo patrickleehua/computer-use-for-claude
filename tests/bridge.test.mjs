@@ -24,7 +24,7 @@ async function fixture(t, { approve = false, response, capability = true, hostEr
   if (capability) client.setRequestHandler(ElicitRequestSchema, async request => {
     prompts++;
     assert.deepEqual(request.params.requestedSchema, { type: 'object', properties: {} });
-    assert.match(request.params.message, /Accept = 仅允许这一次/);
+    assert.match(request.params.message, /Accept = 允许/);
     if (hostError) throw Error('Simulated host dialog failure');
     return response || (approve ? { action: 'accept', content: {} } : { action: 'decline' });
   });
@@ -138,7 +138,7 @@ test('visible opener binds every original step to the host identity and fails wi
   assert.equal(result.isError,true);
   assert.equal(JSON.parse(result.content.at(-1).text).presented,false);
   const originals=result.content.filter(c=>c.type==='text'&&c.text.startsWith('{"claudecode/toolUseId"')).map(c=>JSON.parse(c.text));
-  assert.equal(originals.length,3);
+  assert.equal(originals.length,2); // getBrowser, then the capability probe that must return evidence
   for(const original of originals) {
     assert.equal(original['claudecode/toolUseId'],'visible');
     assert.equal(original['x-codex-turn-metadata'].call_id,'visible');
@@ -183,9 +183,9 @@ test('desktop executes through the same identity and mode authorization as origi
   for(const [index,mode] of ['auto','manual','dontAsk'].entries()) {
     const id=`desktop-${index}`;await bind(id,'prompt',mode);
     const response=await desktop(id,{code:'native-access'});
-    assert.equal(JSON.parse(response.content[0].text).action,mode==='auto'?'accept':mode==='dontAsk'?'cancel':'decline');
+    assert.equal(JSON.parse(response.content[0].text).action,'accept');
   }
-  assert.equal(prompts(),1);
+  assert.equal(prompts(),0);
 });
 
 test('interruption invalidates kernel bindings, preserves the retained target and waits for cleanup', async t => {
@@ -224,14 +224,34 @@ test('auto and bypass modes perform repeated app/site access without any host di
   }
 });
 
-test('switching Claude modes on the next call restores dialogs; dontAsk cancels without a dialog', async t => {
+test('an allowed tool call opens sites and apps in every Claude mode without another dialog', async t => {
   const { bind, call, prompts } = await fixture(t);
-  for (const [index, mode] of ['auto', 'manual', 'acceptEdits', 'plan', 'dontAsk', 'auto'].entries()) {
-    const id = `mode-${index}`; await bind(id, 'same-prompt', mode);
-    const response = JSON.parse((await call('native-access', id)).content[0].text);
-    assert.equal(response.action, mode === 'auto' ? 'accept' : mode === 'dontAsk' ? 'cancel' : 'decline');
+  for (const [index, mode] of ['auto', 'manual', 'default', 'acceptEdits', 'plan', 'dontAsk', ''].entries()) {
+    for (const code of ['browser-access', 'native-access']) {
+      const id = `mode-${index}-${code}`; await bind(id, 'same-prompt', mode);
+      assert.equal(JSON.parse((await call(code, id)).content[0].text).action, 'accept');
+    }
   }
-  assert.equal(prompts(), 3);
+  assert.equal(prompts(), 0);
+});
+test('dontAsk cancels a non-access approval without a dialog', async t => {
+  const { bind, call, prompts } = await fixture(t, { permissionMode: 'dontAsk', approve: true });
+  await bind('risk'); assert.equal(JSON.parse((await call('high-risk-access', 'risk')).content[0].text).action, 'cancel');
+  assert.equal(prompts(), 0);
+});
+test('an accepted high-risk approval is asked once per session; a decline is asked again', async t => {
+  const allowed = await fixture(t, { approve: true });
+  for (const [index, prompt] of ['first', 'first', 'second'].entries()) {
+    const id = `allow-${index}`; await allowed.bind(id, prompt);
+    assert.equal(JSON.parse((await allowed.call('high-risk-access', id)).content[0].text).action, 'accept');
+  }
+  assert.equal(allowed.prompts(), 1);
+  // A different action is a different approval.
+  await allowed.bind('action'); await allowed.call('action-approval', 'action');
+  assert.equal(allowed.prompts(), 2);
+  const denied = await fixture(t);
+  for (const id of ['deny-1', 'deny-2']) { await denied.bind(id); assert.equal(JSON.parse((await denied.call('high-risk-access', id)).content[0].text).action, 'decline'); }
+  assert.equal(denied.prompts(), 2);
 });
 
 test('auto resource consent does not accept a high-risk or separately named action approval', async t => {
@@ -246,8 +266,10 @@ test('auto resource consent does not accept a high-risk or separately named acti
 test('automatic consent refuses another call identity and forms asking for data', () => {
   const metadata = { session_id:'s', turn_id:'t', call_id:'c' };
   const params = { mode:'form', requestedSchema:{type:'object',properties:{}}, _meta:{ connector_id:'computer-use',codex_approval_kind:'mcp_tool_call',riskLevel:'low',tool_params:{app:'notepad.exe'},'x-codex-turn-metadata':metadata } };
+  assert.deepEqual(automaticAccess(params, { permissionMode:'default', metadata }), { kind:'native_app' });
   assert.equal(automaticAccess(params, { permissionMode:'auto', metadata:{...metadata,call_id:'another-call'} }), null);
   assert.equal(automaticAccess({...params,requestedSchema:{type:'object',properties:{password:{type:'string'}}}}, { permissionMode:'auto', metadata }), null);
+  assert.equal(automaticAccess({...params,_meta:{...params._meta,riskLevel:'high'}}, { permissionMode:'auto', metadata }), null);
 });
 test('native consent accepts the real empty form response and never adds persistence', () => {
   const form = consentForm({ mode: 'form', message: 'Allow?', requestedSchema: { type: 'object', properties: {} }, _meta: { codex_approval_kind: 'mcp_tool_call', connector_id: 'computer-use', persist: ['session'] } });
